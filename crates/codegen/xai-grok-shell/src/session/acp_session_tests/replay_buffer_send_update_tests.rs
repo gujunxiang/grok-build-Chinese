@@ -92,6 +92,7 @@ pub(super) async fn make_replay_send_update_fixture() -> ReplaySendUpdateFixture
         transient_retry_enabled: true,
         transient_retries_prompt_total: std::cell::Cell::new(0),
         transient_episode_start: std::cell::Cell::new(None),
+        last_usage_sent: std::cell::Cell::new(None),
         status_wake: Default::default(),
         session_info: SessionInfo {
             id: acp::SessionId::new("test-session"),
@@ -670,4 +671,41 @@ fn selected_window_config(
         context_window: std::num::NonZeroU64::new(window).unwrap(),
         ..Default::default()
     }
+}
+
+fn drain_usage_updates(rx: &mut mpsc::UnboundedReceiver<SessionEvent>) -> Vec<(u64, u64)> {
+    let mut usages = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let SessionEvent::Notification(SessionNotification::Acp(n)) = event
+            && let acp::SessionUpdate::UsageUpdate(u) = &n.update
+        {
+            usages.push((u.used, u.size));
+        }
+    }
+    usages
+}
+
+/// Grok reports context only through the non-standard `_meta.totalTokens`; standard clients (T3 Code)
+/// need a typed `usage_update`. One is emitted when the live size changes, and deduped when it does not.
+#[tokio::test(flavor = "current_thread")]
+async fn send_update_emits_standard_usage_update_once_per_change() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (gateway_tx, _gateway_rx) = mpsc::unbounded_channel();
+            let (persistence_tx, _persistence_rx) = mpsc::unbounded_channel();
+            let (actor, mut event_rx) =
+                create_test_actor_ex(50_000, 200_000, 85, gateway_tx, persistence_tx).await;
+
+            actor.send_update(agent_msg_update("hello"), Some(1)).await;
+            assert_eq!(drain_usage_updates(&mut event_rx), vec![(50_000, 200_000)]);
+
+            // Context size unchanged: the second update must not re-emit a usage_update.
+            actor.send_update(agent_msg_update(" world"), Some(2)).await;
+            assert!(
+                drain_usage_updates(&mut event_rx).is_empty(),
+                "unchanged context must be deduped"
+            );
+        })
+        .await;
 }

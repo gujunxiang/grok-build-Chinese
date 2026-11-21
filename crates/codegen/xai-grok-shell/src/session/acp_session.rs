@@ -751,6 +751,9 @@ pub(crate) struct SessionActor {
     /// Start of the current transient-recovery episode (first failed attempt; cleared on a successful sample).
     /// Prompt-scoped with the counter above.
     pub(crate) transient_episode_start: std::cell::Cell<Option<tokio::time::Instant>>,
+    /// Last `(used, size)` emitted as a standard ACP `usage_update`, so the per-chunk stream is deduped.
+    /// Grok reports context through the non-standard `_meta.totalTokens`; standard clients need this notification.
+    pub(crate) last_usage_sent: std::cell::Cell<Option<(u64, u64)>>,
     /// Normal sessions hold a clone of `MvpAgent::auth_method_id`.
     /// Subagents instead get a fresh, isolated handle seeded once at spawn (frozen for their lifetime).
     /// `None` until the agent has selected a method.

@@ -259,6 +259,7 @@ impl SessionActor {
         agent_timestamp_ms_override: Option<i64>,
         is_replay: bool,
     ) {
+        let is_usage_update = matches!(&update, acp::SessionUpdate::UsageUpdate(_));
         self.close_rewind_window().await;
         if let acp::SessionUpdate::ToolCall(tool_call) = &update
             && matches!(tool_call.kind, acp::ToolKind::Edit)
@@ -319,6 +320,34 @@ impl SessionActor {
         }
         let notification = acp::SessionNotification::new(self.session_info.id.clone(), update)
             .meta(meta.as_object().cloned());
+        let _ = self
+            .event_tx
+            .send(SessionEvent::Notification(notification.into()));
+        if !is_usage_update {
+            self.maybe_send_usage_update(total_tokens, is_replay).await;
+        }
+    }
+    /// Publishes a standard ACP `usage_update` (`used` / `size`) when the live context size changes.
+    /// Grok otherwise only reports context through the non-standard `_meta.totalTokens`; standard clients
+    /// (T3 Code and other ACP clients) read the typed notification. Replayed history is skipped so the
+    /// persisted lines are re-emitted as-is instead of being restamped.
+    async fn maybe_send_usage_update(&self, used: u64, is_replay: bool) {
+        if is_replay {
+            return;
+        }
+        let Some(config) = self.chat_state_handle.get_sampling_config().await else {
+            return;
+        };
+        let size = config.context_window.get();
+        // A zero window is unknown; a zero `used` means nothing has entered the context yet.
+        if size == 0 || used == 0 || self.last_usage_sent.get() == Some((used, size)) {
+            return;
+        }
+        self.last_usage_sent.set(Some((used, size)));
+        let notification = acp::SessionNotification::new(
+            self.session_info.id.clone(),
+            acp::SessionUpdate::UsageUpdate(acp::UsageUpdate::new(used, size)),
+        );
         let _ = self
             .event_tx
             .send(SessionEvent::Notification(notification.into()));
