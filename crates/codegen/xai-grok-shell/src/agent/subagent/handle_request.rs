@@ -904,8 +904,9 @@ pub(crate) async fn run_shell_child(
                 crate::sampling::derive_conversation_group_id(&ctx.parent_session_id)
             }));
     }
+    let subagent_model_id = effective_model_id.0.to_string();
     let auto_compact_threshold_percent =
-        ctx.resolve_auto_compact_threshold_percent(effective_model_id.0.as_ref());
+        ctx.resolve_auto_compact_threshold_percent(&subagent_model_id);
     let subagent_id = request.id.clone();
     let child_session_id = acp::SessionId::new(subagent_id.clone());
     let override_cwd = select_override_cwd(resume_source.as_ref(), request.cwd.as_deref());
