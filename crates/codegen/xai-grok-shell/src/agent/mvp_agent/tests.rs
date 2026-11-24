@@ -1809,6 +1809,63 @@ async fn restore_keeps_the_saved_context_window_selection_without_a_catalog() {
         selection.load(std::sync::atomic::Ordering::Relaxed)
     );
 }
+#[tokio::test(flavor = "current_thread")]
+async fn acp_model_switch_resolves_compaction_threshold_by_catalog_id() {
+    use crate::agent::config::ConfigModelOverride;
+    use crate::agent::handlers::model_switch::{ConfigNotice, SwitchEffort};
+    let agent = build_minimal_agent_for_tests();
+    let catalog_id = "magpie/group/smart-split";
+    let routing_slug = "group/smart-split";
+    let mut entry = ModelEntry::fallback(routing_slug, &EndpointsConfig::default());
+    entry.info.context_window = NonZeroU64::new(1_000_000).unwrap();
+    agent.models_manager.insert_test_entry(catalog_id, entry);
+    agent.cfg.borrow_mut().config_models.insert(
+        catalog_id.to_string(),
+        ConfigModelOverride {
+            model: Some(routing_slug.to_string()),
+            auto_compact_threshold_percent: Some(35),
+            ..Default::default()
+        },
+    );
+    let sid = acp::SessionId::new("acp-model-switch-threshold");
+    let (handle, _cmd_tx, mut cmd_rx) = make_live_session_handle(&sid, None);
+    let (threshold_tx, threshold_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        while let Some(cmd) = cmd_rx.recv().await {
+            match cmd {
+                crate::session::SessionCommand::GetActiveAgent { responds_to } => {
+                    let _ = responds_to.send(None);
+                }
+                crate::session::SessionCommand::SetSessionModel {
+                    switch,
+                    responds_to,
+                } => {
+                    let _ = threshold_tx.send(switch.auto_compact_threshold_percent);
+                    let _ = responds_to.send(Ok(acp::ModelId::new(switch.sampling_config.model)));
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+    agent.insert_resident(&sid, handle);
+
+    crate::agent::handlers::model_switch::apply(
+        &agent,
+        acp::SetSessionModelRequest::new(sid.clone(), acp::ModelId::new(catalog_id)),
+        SwitchEffort::Preserve,
+        SwitchContextWindow::Preserve,
+        ConfigNotice::Skip,
+    )
+    .await
+    .expect("ACP model switch succeeds");
+
+    assert_eq!(
+        threshold_rx.await.expect("model switch reaches actor"),
+        35,
+        "the routing slug must not replace the catalog ID when resolving per-model config"
+    );
+}
 /// A session persisted under a routing *slug* (not the catalog map key) must still get reasoning modes and a selected model.
 /// `session_config_options` resolves the id to the catalog key before the catalog effort lookups and the selected-model match.
 #[tokio::test]
